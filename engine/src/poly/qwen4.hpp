@@ -249,6 +249,15 @@ protected:
     bool route_card(int il, int n, int32_t* ids, float* w) override;
     size_t direct_file_bytes() const override { return (ple_direct_ ? ple_table_bytes_ : 0) + gg_shadowed_ple_bytes_; }
     size_t extra_file_bytes() const override { return ple_gg_bytes_; }
+    uint64_t subsystem_vram_bytes() const override {
+        uint64_t total = 0;
+        for (const auto& p : basinkvs_) {
+            if (p) total = vram_saturating_add(total, p->vram_bytes());
+        }
+        if (df2_) total = vram_saturating_add(total, df2_->vram_bytes());
+        if (dmtp_) total = vram_saturating_add(total, dmtp_->vram_bytes());
+        return total;
+    }
     bool moe_sum_later(int n) const override {
 #if defined(STRATA_GPU_METAL)
         return q4_metal_fused_epilogue_enabled() && opt_.metal_optimize && all_layers_moe_combine_ok_ &&

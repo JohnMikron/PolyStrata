@@ -3882,6 +3882,33 @@ void test_seq_len_back_anchor_isolation(BasinIndexMode idx_mode, BasinHostQuant 
     cudaFree(d_k);
 }
 
+void test_vram_bytes_lifecycle() {
+    BasinKvConfig cfg;
+    cfg.n_layers = 2;
+    cfg.n_head_q = 4;
+    cfg.n_head_kv = 2;
+    cfg.head_dim = 64;
+    cfg.rope_dim = 64;
+    cfg.block_size = 16;
+    cfg.sink_blocks = 2;
+    cfg.sparse_blocks = 4;
+    cfg.local_blocks = 2;
+    cfg.max_seq_len = 256;
+    cfg.index_mode = BasinIndexMode::kQuestInt8;
+    cfg.host_quant = BasinHostQuant::kInt8;
+    cfg.hot_quant = BasinHotQuant::kF16;
+
+    BasinKvPool pool;
+    expect_true(pool.vram_bytes() == 0u, "t_vram uninitialized pool reports 0");
+    pool.init(cfg);
+    const BasinKvFootprint fp = pool.footprint();
+    expect_true(fp.gpu_total_bytes > 0u, "t_vram footprint gpu_total_bytes > 0");
+    expect_true(pool.vram_bytes() == static_cast<uint64_t>(fp.gpu_total_bytes),
+                "t_vram initialized pool matches footprint.gpu_total_bytes");
+    pool.destroy();
+    expect_true(pool.vram_bytes() == 0u, "t_vram destroyed pool reports 0");
+}
+
 }  // namespace
 
 int main() {
@@ -3940,6 +3967,7 @@ int main() {
     test_q8_hot_qsa_external_scores(BasinIndexMode::kSphereInt4, BasinHostQuant::kWhtInt4);
     test_seq_len_back_anchor_isolation(BasinIndexMode::kQuestInt8, BasinHostQuant::kInt8, BasinHotQuant::kF16);
     test_seq_len_back_anchor_isolation(BasinIndexMode::kSphereInt4, BasinHostQuant::kWhtInt4, BasinHotQuant::kQ8_0);
+    test_vram_bytes_lifecycle();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "poly_basinkv_test: %d failure(s)\n", g_failures);

@@ -516,6 +516,8 @@ void test_paged_pool_sizing_and_footprint() {
     expect_true(pg.host_pinned_bytes == 0 && st.host_pinned_bytes > 0, "paged pool has no own cold tier");
     expect_true(pg.gpu_meta_bytes > st.gpu_meta_bytes, "paged adds block tables and staging");
     expect_true(basinkv_estimate_footprint(c, false).gpu_total_bytes == st.gpu_total_bytes, "static overload unchanged");
+    BasinKvPool uninit_pool;
+    expect_true(uninit_pool.vram_bytes() == 0u, "uninitialized host-only BasinKvPool reports 0 vram_bytes");
 }
 
 int main() {

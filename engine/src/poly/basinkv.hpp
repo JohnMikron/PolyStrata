@@ -344,6 +344,8 @@ public:
     bool is_using_uva() const noexcept;
     const BasinKvConfig& config() const noexcept;
     BasinKvFootprint footprint() const noexcept;
+    /// Live GPU VRAM bytes owned by this pool (0 when uninitialized).
+    uint64_t vram_bytes() const noexcept;
 
     /// Reset all layers (or one layer) to seq_len = 0, step = 0.
     void reset_all(void* main_stream = nullptr);

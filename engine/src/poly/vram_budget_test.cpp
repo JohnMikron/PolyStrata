@@ -1091,6 +1091,47 @@ void test_wait_with_periodic_kick() {
     }
 }
 
+void test_engine_ledger_includes_subsystem_vram_794() {
+    constexpr uint64_t kM = uint64_t(1) << 20;
+    // Zero subsystem bytes matches existing ledger exactly.
+    CHECK(compute_engine_ledger_vram_bytes(3000 * kM, 1000 * kM) == 4000 * kM);
+    CHECK(compute_engine_ledger_vram_bytes(3000 * kM, 1000 * kM, 0) == 4000 * kM);
+
+    // Subsystem bytes (BasinKV + DFlash2/DMTP) are included in the ledger and clamp/evaluate on non-DXGI hosts.
+    const uint64_t used = compute_engine_ledger_vram_bytes(3000 * kM, 500 * kM, 700 * kM);
+    CHECK(used == 4200 * kM);
+
+    const MaxVramCacheCapResult cap = clamp_cache_budget_to_max_vram(
+        /*requested_cache_bytes=*/4096 * kM,
+        /*max_vram_bytes=*/6144 * kM,
+        /*engine_used_bytes=*/used,
+        /*post_cache_bytes=*/256 * kM,
+        /*vpool_bytes=*/500 * kM);
+    // active_used = 4200 - 500 = 3700; mandatory = 3700 + 256 = 3956; room = 6144 - 3956 = 2188 MiB.
+    CHECK(cap.mandatory_bytes == 3956 * kM);
+    CHECK(cap.capped_cache_bytes == 2188 * kM);
+    CHECK(cap.clamped);
+    CHECK(!cap.mandatory_exceeds_cap);
+
+    VramBudgetConfig cfg{};
+    cfg.reserve_bytes = 512 * kM;
+    cfg.grow_reserve_bytes = 512 * kM;
+    cfg.max_vram_bytes = 6144 * kM;
+    VramBudgetSnapshot snap{};
+    snap.dxgi_valid = false;
+    snap.cuda_free_bytes = 12000 * kM;
+    snap.engine_used_bytes = compute_engine_ledger_vram_bytes(4500 * kM, 0, 1200 * kM);
+    snap.extra_need_bytes = 600 * kM;  // 5700 + 600 = 6300 > 6144 by 156 MiB
+    const VramPressureDecision d = evaluate_vram_budget(cfg, snap);
+    CHECK(d.action == VramPressureAction::ShrinkAndFree);
+    CHECK(!d.can_cover_need);
+    CHECK(d.shrink_target_bytes == 156 * kM);
+
+    // Saturation check: no wrap-around near UINT64_MAX.
+    CHECK(compute_engine_ledger_vram_bytes(std::numeric_limits<uint64_t>::max() - 10, 5, 100) ==
+          std::numeric_limits<uint64_t>::max());
+}
+
 }  // namespace
 
 int main() {
@@ -1119,6 +1160,7 @@ int main() {
     test_dynamic_kv_growth_and_vpool_max_vram_758();
     test_reclaimable_cache_headroom_max_vram_758();
     test_parse_max_vram_mib_strict_758();
+    test_engine_ledger_includes_subsystem_vram_794();
     test_wddm_8gb_secondary_request_floor_guard();
     test_wait_with_periodic_kick();
     if (failed) {

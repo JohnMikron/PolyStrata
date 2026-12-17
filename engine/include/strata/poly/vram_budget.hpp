@@ -51,6 +51,12 @@ inline uint64_t vram_saturating_mul(uint64_t a, uint64_t b) {
     return a > std::numeric_limits<uint64_t>::max() / b ? std::numeric_limits<uint64_t>::max() : a * b;
 }
 
+inline uint64_t compute_engine_ledger_vram_bytes(uint64_t dev_alloc_bytes,
+                                                 uint64_t pool_bytes,
+                                                 uint64_t subsystem_bytes = 0) {
+    return vram_saturating_add(vram_saturating_add(dev_alloc_bytes, pool_bytes), subsystem_bytes);
+}
+
 struct VramBudgetConfig {
     uint64_t reserve_bytes = 0;       // ShrinkAndFree / cover() minimum margin
     uint64_t grow_reserve_bytes = 0;  // GrowCache target margin (0 => falls back to reserve_bytes)

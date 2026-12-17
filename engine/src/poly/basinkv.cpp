@@ -493,6 +493,7 @@ bool BasinKvPool::is_initialized() const noexcept { return false; }
 bool BasinKvPool::is_using_uva() const noexcept { return false; }
 const BasinKvConfig& BasinKvPool::config() const noexcept { return impl_->cfg; }
 BasinKvFootprint BasinKvPool::footprint() const noexcept { return {}; }
+uint64_t BasinKvPool::vram_bytes() const noexcept { return 0; }
 void BasinKvPool::reset_all(void*) {}
 void BasinKvPool::reset_layer(int32_t, void*) {}
 void BasinKvPool::truncate_all(int32_t, void*) {}

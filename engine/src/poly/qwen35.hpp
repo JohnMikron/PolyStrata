@@ -42,6 +42,13 @@ protected:
 #endif
     int widest() const override;
     int streams() const override { return 1; }
+    uint64_t subsystem_vram_bytes() const override {
+        uint64_t total = 0;
+        for (const auto& p : basinkvs_) {
+            if (p) total = vram_saturating_add(total, p->vram_bytes());
+        }
+        return total;
+    }
     bool supports_moe_agg() const override { return true; }
     void layer_head(Layer& L, int il, int n) override;
     void layer_tail(Layer& L, int il, int n) override;

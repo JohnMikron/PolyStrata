@@ -2365,6 +2365,10 @@ const BasinKvConfig& BasinKvPool::config() const noexcept { return impl_->cfg; }
 BasinKvFootprint BasinKvPool::footprint() const noexcept {
     return basinkv_estimate_footprint(impl_->cfg, impl_->S != nullptr);
 }
+uint64_t BasinKvPool::vram_bytes() const noexcept {
+    if (!impl_ || !impl_->initialized) return 0;
+    return static_cast<uint64_t>(basinkv_estimate_footprint(impl_->cfg, impl_->S != nullptr).gpu_total_bytes);
+}
 bool BasinKvPool::is_paged() const noexcept { return impl_ && impl_->S != nullptr; }
 const std::shared_ptr<BasinKvBlockStore>& BasinKvPool::store() const noexcept { return impl_->store; }
 
