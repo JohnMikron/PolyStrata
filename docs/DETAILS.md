@@ -273,7 +273,11 @@ the budget is real VRAM: written at full speed (160 to 190 GB/s) for two minutes
 NVIDIA driver (NVML, the figure `nvidia-smi` shows) and sizes the expert cache from it, with `--kv-whole` or with
 `--vram-pool`. The runtime check that gives experts back when VRAM runs short reads the same figure, so the cache is
 not shrunk back to the budget later. `--vram-reserve-mib` (256 MiB at least) stays free on the card, as without the
-switch. `--vram-pool-physical` and `STRATA_VRAM_POOL_PHYSICAL=1`, the earlier names, do the same.
+switch. `--vram-pool-physical` and `STRATA_VRAM_POOL_PHYSICAL=1`, the earlier names, do the same. On a single-GPU
+Windows NVIDIA system where the selected GPU has no active DXGI display outputs while another hardware adapter drives
+a display (such as a hybrid-graphics laptop or secondary compute GPU), `--vram-physical` is auto-enabled when unset;
+set `STRATA_VRAM_PHYSICAL=0` to keep the Windows DXGI budget (if NVML does not answer, auto-detection falls back to the
+DXGI budget automatically).
 
 Measured on that RTX 4060 Laptop 8 GB (display on the processor's graphics) with Qwen4-35B-A3B UD-IQ4_XS, 128K context,
 q8_0 attention cache, `--vram-reserve-mib 256`, a 3,618-token prompt and 150 tokens written:

@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstring>
 
 namespace strata::poly {
 
@@ -39,6 +40,35 @@ inline size_t sizing_free_bytes(size_t cuda_free) {
     size_t card_free = 0;
     const bool ok = read(card_free);
     return pick_sizing_free(true, ok, card_free, cuda_free);
+}
+
+struct VramPhysicalDecision {
+    bool enabled = false;
+    bool auto_detected = false;
+};
+
+// True when a Windows DXGI adapter is a hardware GPU with no active display outputs while at least one other
+// hardware adapter drives a display (e.g. a hybrid laptop dGPU or secondary compute GPU). Requiring another active
+// hardware output avoids false positives on single-GPU desktops over RDP or with a sleeping/unplugged monitor.
+inline bool is_hybrid_compute_only_adapter(bool target_found, bool target_is_software, bool target_has_output,
+                                           bool other_hw_has_output) noexcept {
+    return target_found && !target_is_software && !target_has_output && other_hw_has_output;
+}
+
+// Precedence: STRATA_VRAM_PHYSICAL > STRATA_VRAM_POOL_PHYSICAL > --vram-physical CLI > auto_headless.
+// Any explicit env value ("0", "false", "off", etc.) disables auto-detection.
+inline VramPhysicalDecision resolve_vram_physical_decision(bool cli_flag, const char* env_pool_physical,
+                                                           const char* env_physical,
+                                                           bool auto_headless = false) noexcept {
+    const auto on_word = [](const char* v) noexcept {
+        return v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y' ||
+               std::strcmp(v, "on") == 0 || std::strcmp(v, "ON") == 0;
+    };
+    if (env_physical && *env_physical) return {on_word(env_physical), false};
+    if (env_pool_physical && *env_pool_physical) return {on_word(env_pool_physical), false};
+    if (cli_flag) return {true, false};
+    if (auto_headless) return {true, true};
+    return {false, false};
 }
 
 }  // namespace strata::poly

@@ -107,6 +107,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#pragma push_macro("FAR")
+#pragma push_macro("NEAR")
+#undef FAR
+#define FAR
+#undef NEAR
+#define NEAR
+#include <dxgi.h>
+#pragma pop_macro("NEAR")
+#pragma pop_macro("FAR")
+#endif
 #include <malloc.h>
 #include <psapi.h>
 #endif
@@ -178,15 +189,69 @@ bool nvml_current_free(size_t& free_b) {
 }
 #endif
 
-bool resolve_vram_physical_opt(bool cli_flag) {
-    const auto on_word = [](const char* v) {
-        return v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y' ||
-               std::strcmp(v, "on") == 0 || std::strcmp(v, "ON") == 0;
+bool windows_gpu_is_compute_only_hybrid(int device) {
+#if defined(STRATA_POLY_VRAM_NVML)
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, device) != cudaSuccess || prop.luidDeviceNodeMask == 0) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    typedef HRESULT(WINAPI* CreateFactory1Fn)(REFIID, void**);
+    struct DxgiLib {
+        CreateFactory1Fn create1 = nullptr;
+        DxgiLib() {
+            HMODULE h = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (h != nullptr) create1 = (CreateFactory1Fn) (void*) GetProcAddress(h, "CreateDXGIFactory1");
+        }
     };
-    bool v = cli_flag;
-    if (const char* e = std::getenv("STRATA_VRAM_POOL_PHYSICAL"); e && *e) v = on_word(e);
-    if (const char* e = std::getenv("STRATA_VRAM_PHYSICAL"); e && *e) v = on_word(e);
-    return v;
+    static const DxgiLib lib;
+    if (lib.create1 == nullptr) return false;
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(lib.create1(__uuidof(IDXGIFactory1), (void**) &factory)) || factory == nullptr) return false;
+    bool target_found = false;
+    bool target_is_software = false;
+    bool target_has_output = false;
+    bool other_hw_has_output = false;
+    for (UINT i = 0;; ++i) {
+        IDXGIAdapter1* a = nullptr;
+        const HRESULT hr_enum = factory->EnumAdapters1(i, &a);
+        if (hr_enum == DXGI_ERROR_NOT_FOUND || a == nullptr) break;
+        if (FAILED(hr_enum)) {
+            a->Release();
+            break;
+        }
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(a->GetDesc1(&desc))) {
+            const bool is_sw = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+            IDXGIOutput* out = nullptr;
+            const HRESULT hr_out = a->EnumOutputs(0, &out);
+            const bool has_out = (out != nullptr);
+            if (out != nullptr) out->Release();
+            if (std::memcmp(&desc.AdapterLuid, prop.luid, sizeof(desc.AdapterLuid)) == 0) {
+                target_found = true;
+                target_is_software = is_sw;
+                // Treat any unexpected EnumOutputs failure conservatively as having a display output.
+                target_has_output = has_out || (hr_out != DXGI_ERROR_NOT_FOUND);
+            } else if (!is_sw && has_out) {
+                other_hw_has_output = true;
+            }
+        }
+        a->Release();
+    }
+    factory->Release();
+    return is_hybrid_compute_only_adapter(target_found, target_is_software, target_has_output, other_hw_has_output);
+#else
+    (void) device;
+    return false;
+#endif
+}
+
+VramPhysicalDecision resolve_vram_physical_opt(bool cli_flag, bool allow_auto, int device) {
+    const char* env_pool = std::getenv("STRATA_VRAM_POOL_PHYSICAL");
+    const char* env_phys = std::getenv("STRATA_VRAM_PHYSICAL");
+    const bool explicit_set = cli_flag || (env_phys && *env_phys) || (env_pool && *env_pool);
+    const bool auto_headless = !explicit_set && allow_auto && windows_gpu_is_compute_only_hybrid(device);
+    return resolve_vram_physical_decision(cli_flag, env_pool, env_phys, auto_headless);
 }
 
 std::atomic<int>& vram_physical_owners() {
@@ -5696,7 +5761,8 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     if (!dev_ids.empty()) ck(cudaSetDevice(dev_ids[0]), "cudaSetDevice");   // the engine's first device
     // Configure the process-global NVML reader BEFORE layer_starts() so `--layer-split auto --vram-physical`
     // sizes splits from physical VRAM on first load and non-physical opens never inherit a stale reader.
-    const bool want_physical = resolve_vram_physical_opt(o.vram_physical);
+    const int primary_dev = dev_ids.empty() ? 0 : dev_ids[0];
+    const bool want_physical = resolve_vram_physical_opt(o.vram_physical, o.layer_split.empty(), primary_dev).enabled;
     struct OpenPhysicalGuard {
         bool installed = false;
         ~OpenPhysicalGuard() {
@@ -10248,9 +10314,8 @@ void Engine::load(const Options& o) {
     // STRATA_POLY_STAGE_NEXT=1: --stage-next 1
     if (const char* v = std::getenv("STRATA_POLY_STAGE_NEXT"); v && *v) opt_.stage_next = v[0] != '0';
     else if (prefill_fast_enabled()) opt_.stage_next = true;
-    // STRATA_VRAM_PHYSICAL=1: --vram-physical (opt-in; default off).  STRATA_VRAM_POOL_PHYSICAL=1, the older name, is
-    // the same; when both are set the new name decides.
-    opt_.vram_physical = resolve_vram_physical_opt(opt_.vram_physical);
+    // STRATA_VRAM_PHYSICAL / --vram-physical (and legacy STRATA_VRAM_POOL_PHYSICAL) are resolved once `device_` and
+    // `split_` are known below so single-GPU Windows compute-only hybrid GPUs can auto-enable cleanly (#819).
     if (opt_.host_min_free_bytes > 0) host_min_free_bytes_ = opt_.host_min_free_bytes;
 #if !defined(STRATA_GPU_METAL)
     // STRATA_POLY_BELL_MULTI: multi-row GPU doorbell (up to kBellMaxRows / bell_cap_jobs_); default ON on CUDA.
@@ -10511,22 +10576,35 @@ void Engine::load(const Options& o) {
     // --vram-physical (#579): the Windows DXGI budget is ignored (the pool's claim, the runtime guard, mind_vram()) and,
     // on an NVIDIA card, every free figure that sizes VRAM is the card's own from NVML (sizing_free_bytes()): under
     // WDDM cudaMemGetInfo's free is capped by the same budget.  With the pool or without it (--kv-whole).
-    vram_physical_ = opt_.vram_physical;
+    const VramPhysicalDecision phys = resolve_vram_physical_opt(opt_.vram_physical, !split_, device_);
+    opt_.vram_physical = phys.enabled;
+    vram_physical_ = phys.enabled;
     if (vram_physical_) {
 #if defined(_WIN32)
         uint64_t dxgi_b = 0, dxgi_u = 0;
         std::string why, dxgi_note;
         if (luid_valid_ && strata::platform::gpu_local_memory_budget(luid_, dxgi_b, dxgi_u, why))
             dxgi_note = " (" + std::to_string(dxgi_b >> 20) + " MiB)";
-        std::fprintf(stderr,
-                     "strata-poly: WARNING: --vram-physical / STRATA_VRAM_PHYSICAL=1 ignores the Windows DXGI budget%s; "
-                     "use only on a dedicated GPU with no display attached (exceeding the DXGI budget on a "
-                     "display-driving GPU can cause WDDM spillover to system RAM)\n",
-                     dxgi_note.c_str());
+        if (!phys.auto_detected) {
+            std::fprintf(stderr,
+                         "strata-poly: WARNING: --vram-physical / STRATA_VRAM_PHYSICAL=1 ignores the Windows DXGI budget%s; "
+                         "use only on a dedicated GPU with no display attached (exceeding the DXGI budget on a "
+                         "display-driving GPU can cause WDDM spillover to system RAM)\n",
+                         dxgi_note.c_str());
+        }
 #endif
 #if defined(STRATA_POLY_VRAM_NVML)
         size_t nvml_free = 0, nvml_total = 0, cuda_free = 0, cuda_total = 0;
         if (nvml_card_memory(device_, nvml_free, nvml_total)) {
+            if (phys.auto_detected) {
+                const std::string budget_clause =
+                    dxgi_b > 0 ? ("ignoring Windows DXGI budget " + std::to_string(dxgi_b >> 20) + " MiB; ")
+                               : std::string();
+                std::fprintf(stderr,
+                             "strata-poly: --vram-physical: auto-enabled for compute-only GPU with no active display "
+                             "outputs (%sset STRATA_VRAM_PHYSICAL=0 to disable)\n",
+                             budget_clause.c_str());
+            }
             vram_physical_reader().store(&nvml_current_free, std::memory_order_relaxed);
             if (!vram_physical_owned_) {
                 vram_physical_owned_ = true;
@@ -10537,6 +10615,17 @@ void Engine::load(const Options& o) {
             std::fprintf(stderr, "strata-poly: --vram-physical: the card's free VRAM is read from NVML: %zu of %zu MiB "
                                  "free now (CUDA's figure, capped by the Windows budget: %zu MiB)\n",
                          nvml_free >> 20, nvml_total >> 20, cuda_free >> 20);
+        } else if (phys.auto_detected) {
+            vram_physical_ = false;
+            opt_.vram_physical = false;
+            if (vram_physical_owned_) {
+                vram_physical_owned_ = false;
+                vram_physical_owners().fetch_sub(1, std::memory_order_relaxed);
+            }
+            if (vram_physical_owners().load(std::memory_order_relaxed) == 0)
+                vram_physical_reader().store(nullptr, std::memory_order_relaxed);
+            std::fprintf(stderr, "strata-poly: --vram-physical: compute-only GPU detected, but NVML did not answer "
+                                 "(nvml.dll); keeping Windows DXGI budget\n");
         } else {
             if (!vram_physical_owned_ && vram_physical_owners().load(std::memory_order_relaxed) == 0)
                 vram_physical_reader().store(nullptr, std::memory_order_relaxed);

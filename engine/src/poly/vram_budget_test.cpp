@@ -477,6 +477,28 @@ void test_vram_physical_sizing_free_579() {
     vram_physical_reader().store(nullptr);
     CHECK(!vram_physical_on());
 
+    // Issue #819: hybrid compute-only GPU auto-detection predicate and env/CLI precedence.
+    CHECK(is_hybrid_compute_only_adapter(true, false, false, true));    // hybrid laptop dGPU / secondary compute GPU
+    CHECK(!is_hybrid_compute_only_adapter(false, false, false, true));  // adapter LUID not found
+    CHECK(!is_hybrid_compute_only_adapter(true, true, false, true));    // software/WARP adapter
+    CHECK(!is_hybrid_compute_only_adapter(true, false, true, true));    // GPU drives an active display
+    CHECK(!is_hybrid_compute_only_adapter(true, false, false, false));  // single-GPU RDP / sleeping monitor
+
+    const auto d_auto_on = resolve_vram_physical_decision(false, nullptr, nullptr, true);
+    CHECK(d_auto_on.enabled && d_auto_on.auto_detected);
+    const auto d_auto_off = resolve_vram_physical_decision(false, nullptr, nullptr, false);
+    CHECK(!d_auto_off.enabled && !d_auto_off.auto_detected);
+    const auto d_cli = resolve_vram_physical_decision(true, nullptr, nullptr, false);
+    CHECK(d_cli.enabled && !d_cli.auto_detected);
+    const auto d_env_disable = resolve_vram_physical_decision(false, nullptr, "0", true);
+    CHECK(!d_env_disable.enabled && !d_env_disable.auto_detected);
+    const auto d_legacy_disable = resolve_vram_physical_decision(false, "0", nullptr, true);
+    CHECK(!d_legacy_disable.enabled && !d_legacy_disable.auto_detected);
+    const auto d_new_wins = resolve_vram_physical_decision(false, "0", "1", false);
+    CHECK(d_new_wins.enabled && !d_new_wins.auto_detected);
+    const auto d_env_overrides_cli = resolve_vram_physical_decision(true, nullptr, "0", true);
+    CHECK(!d_env_overrides_cli.enabled && !d_env_overrides_cli.auto_detected);
+
     // The pool's claim with DXGI ignored, fed CUDA's capped figure (the #579 bug) and the card's (the fix).
     auto claim = [](uint64_t free_now) {
         uint64_t pool = 0;
