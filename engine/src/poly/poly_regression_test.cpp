@@ -6360,6 +6360,62 @@ int main() {
         }
     }
 
+    // #942: Inkling2 burst_window() + partial burst_keep() must preserve SWA rings via save_extra_only().
+    // Without Inkling2::save_extra_only(), burst_extra_ stayed zeroed and burst_keep(n < t) overwrote all SWA KV
+    // rings with zeros, corrupting subsequent tokens.
+    {
+        bool burst_ok = false;
+        try {
+            Options o;
+            o.model = inkling_path.string();
+            o.max_context = 64;
+            o.window = 4;
+            o.prompt_batch = 32;
+            o.graphs = false;
+            o.kv_grow = false;
+            o.draft = false;
+            auto eng = Engine::open(o);
+            const int nv = eng->n_vocab();
+            if (eng->can_burst_window() && eng->max_burst_window() >= 4 && nv > 0) {
+                const std::vector<int32_t> prefix = {3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47};
+                const int32_t tok_keep = 5;
+                const int32_t tok_after = 9;
+                const int32_t burst_toks[4] = {tok_keep, 13, 17, 21};
+
+                // Reference: prefill + two single-token steps (no burst rollback).
+                eng->reset();
+                eng->eval(prefix.data(), (int) prefix.size(), false);
+                eng->eval(&tok_keep, 1, false);
+                eng->eval(&tok_after, 1, false);
+                const float* ref_p = eng->logits();
+                std::vector<float> ref(ref_p, ref_p + nv);
+
+                // Burst path: prefill + burst_window(4) + partial burst_keep(1) rollback + next token.
+                eng->reset();
+                eng->eval(prefix.data(), (int) prefix.size(), false);
+                eng->burst_window(burst_toks, 4, /*picks=*/false, {});
+                eng->burst_keep(1);
+                eng->eval(&tok_after, 1, false);
+                const float* got_p = eng->logits();
+
+                float max_diff = 0.f;
+                bool finite = true;
+                for (int i = 0; i < nv; ++i) {
+                    if (!std::isfinite(ref[(size_t) i]) || !std::isfinite(got_p[i])) finite = false;
+                    max_diff = std::max(max_diff, std::fabs(ref[(size_t) i] - got_p[i]));
+                }
+                burst_ok = finite && max_diff < 1e-3f && cudaGetLastError() == cudaSuccess;
+                if (!burst_ok) {
+                    std::fprintf(stderr, "  #942 Inkling2 burst rollback mismatch: finite=%d max_diff=%.6g\n",
+                                 (int) finite, (double) max_diff);
+                }
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "  #942 Inkling2 burst rollback threw: %s\n", e.what());
+        }
+        expect(burst_ok, "#942: Inkling2 burst_window() + partial burst_keep() preserves SWA rings");
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

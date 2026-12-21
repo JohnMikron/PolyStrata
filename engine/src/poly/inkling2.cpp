@@ -4104,6 +4104,30 @@ void Inkling2::carry_at(float* at) {
 
 void Inkling2::save_layer(int il, int64_t pos, uint8_t* dst) { save_slots(il, -1, pos, dst); }
 
+// The window slots' rows alone, as load_extra() reads them back: what burst_window() saves before a burst and
+// burst_keep() puts back when not all guesses were right (#942).  Without this override, Engine's default
+// save_extra_only() is a no-op and burst_keep() restores zeros over every SWA ring.
+void Inkling2::save_extra_only(uint8_t* dst) {
+    if (!dst) return;
+    const size_t row = kv_row();
+    uint8_t* out = dst;
+    for (const Slot& s : slots_) {
+        if (!blocks_[(size_t) s.il].swa) continue;
+        for (const uint16_t* cache : {s.keys, s.vals}) {
+            std::memset(out, 0, (size_t) keep_ * row);   // the places of positions before the start
+            if (cache) {
+                window_runs(pos_, [&](size_t place, size_t at, size_t m) {
+                    ck(cudaMemcpyAsync(out + place * row, (const uint8_t*) cache + at * row, m * row,
+                                       cudaMemcpyDeviceToHost, cs(st_)),
+                       "save state");
+                });
+            }
+            out += (size_t) keep_ * row;
+        }
+    }
+    ck(cudaStreamSynchronize(cs(st_)), "save state");
+}
+
 // read()'s groups take a slot of the layer at a time: the run under way's
 void Inkling2::save_run(int il, int64_t pos, uint8_t* dst) { save_slots(il, pass_of(il), pos, dst); }
 
