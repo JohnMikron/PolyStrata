@@ -63,6 +63,23 @@ import time
 import types
 import unicodedata
 import urllib.request
+
+try:
+    from .turn_warm import (
+        ServiceTurnWarmBackend,
+        TurnWarmConfig,
+        TurnWarmScheduler,
+        add_proactive_turn_warm_arg,
+        parse_proactive_turn_warm,
+    )
+except ImportError:  # pragma: no cover - direct script invocation
+    from turn_warm import (
+        ServiceTurnWarmBackend,
+        TurnWarmConfig,
+        TurnWarmScheduler,
+        add_proactive_turn_warm_arg,
+        parse_proactive_turn_warm,
+    )
 import uuid
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10383,6 +10400,10 @@ class Service:
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
         self.fit_max_tokens = fit_max_tokens          # default: clamp the output cap to the room left; False (--no-fit-max-tokens) = 400
         self.min_answer_tokens = 0                    # #819 (opt-in): minimum answer headroom in tokens; 0 uses default fit_floor(ctx)
+        self._turn_warm = TurnWarmScheduler(          # #706 (opt-in): proactive end-of-turn KV warm-up
+            ServiceTurnWarmBackend(self),
+            TurnWarmConfig(enabled=False),
+        )
         self.drop_oldest = False                      # #17 (opt-in): a conversation too long loses its oldest turns
         self.truncate_middle = False                  # opt-in: keep a prompt's beginning and ending when it will not fit
         self.preserve_thinking = False                # #25 (opt-in): earlier turns keep their thinking in the prompt
@@ -11661,6 +11682,17 @@ class Service:
             else:
                 setattr(self, key, value)
 
+    @property
+    def proactive_turn_warm(self) -> bool:
+        return self._turn_warm.enabled
+
+    @proactive_turn_warm.setter
+    def proactive_turn_warm(self, value: bool) -> None:
+        self._turn_warm.set_enabled(value)
+
+    def turn_warm_stats(self) -> dict:
+        return self._turn_warm.stats()
+
     def read_shared(self, config_path) -> None:
         """The settings shared with other apps (POST /settings), kept next to the model's run config as
         strata-<model>.shared-settings.json: from the last time this model ran."""
@@ -12564,6 +12596,8 @@ class Service:
         with idle_for: one ran more recently than that) or "unsupported"."""
         if not hasattr(self.engine, "unload"):
             return "unsupported"
+        if hasattr(self, "_turn_warm"):
+            self._turn_warm.cancel_and_wait()
         if not self.fifo.acquire(blocking=False):
             return "busy"
         try:
@@ -15624,40 +15658,73 @@ class Service:
         try:
             capture_recent = bool(getattr(self, "restore_reasoning_enabled", False) and hasattr(self, "_reasoning_lock"))
             capture_legacy = bool(self.preserve_thinking)
-            if not capture_recent and not capture_legacy:
+            capture_warm = bool(hasattr(self, "_turn_warm") and self._turn_warm.enabled)
+            if not capture_recent and not capture_legacy and not capture_warm:
                 yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred,
                                      suppress_tools=suppress_tools, cache_marks=cache_marks)
                 return
             reasoning, text, calls = [], [], []
             legacy_saved = False
-            for kind, payload in self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred,
-                                           suppress_tools=suppress_tools, cache_marks=cache_marks):
-                if kind == "event":
-                    if payload.kind == "reasoning":
-                        reasoning.append(payload.text or "")
-                    elif payload.kind == "content":
-                        text.append(payload.text or "")
-                    elif payload.kind == "tool_call" and payload.call is not None:
-                        calls.append(payload.call)
-                elif kind == "sse_batch":
-                    field, _sse_bytes, joined = payload
-                    if field == "reasoning_content":
-                        reasoning.append(joined or "")
-                    elif field == "content":
-                        text.append(joined or "")
-                elif kind == "done":
-                    finished_ok = (payload.get("finish") != "cancel") if isinstance(payload, dict) else True
-                    if finished_ok:
-                        joined_text = "".join(text)
-                        joined_reasoning = "".join(reasoning)
-                        if capture_recent:
-                            self._remember_reasoning(ids, joined_text, calls, joined_reasoning)
-                        if capture_legacy:
-                            self.remember_reasoning(joined_text, joined_reasoning)
-                            legacy_saved = True
-                yield kind, payload
-            if capture_legacy and not legacy_saved and not cancel.is_set():
-                self.remember_reasoning("".join(text), "".join(reasoning))
+            warm_finished_ok = False
+            warm_had_error = False
+            warm_has_images = bool(getattr(self.embeddings, "path", None) or getattr(self.embeddings, "hy4", None))
+            try:
+                for kind, payload in self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred,
+                                               suppress_tools=suppress_tools, cache_marks=cache_marks):
+                    if kind == "event":
+                        if payload.kind == "reasoning":
+                            reasoning.append(payload.text or "")
+                        elif payload.kind == "content":
+                            text.append(payload.text or "")
+                        elif payload.kind == "tool_call" and payload.call is not None:
+                            calls.append(payload.call)
+                    elif kind == "sse_batch":
+                        field, _sse_bytes, joined = payload
+                        if field == "reasoning_content":
+                            reasoning.append(joined or "")
+                        elif field == "content":
+                            text.append(joined or "")
+                    elif kind == "done":
+                        finished_ok = (
+                            payload.get("finish") not in ("cancel", "error")
+                            and not payload.get("error")
+                        ) if isinstance(payload, dict) else True
+                        if finished_ok:
+                            warm_finished_ok = True
+                            joined_text = "".join(text)
+                            joined_reasoning = "".join(reasoning)
+                            if capture_recent:
+                                self._remember_reasoning(ids, joined_text, calls, joined_reasoning)
+                            if capture_legacy:
+                                self.remember_reasoning(joined_text, joined_reasoning)
+                                legacy_saved = True
+                    yield kind, payload
+                if capture_legacy and not legacy_saved and not cancel.is_set():
+                    self.remember_reasoning("".join(text), "".join(reasoning))
+            except GeneratorExit:
+                raise
+            except Exception:
+                warm_had_error = True
+                raise
+            finally:
+                if (
+                    capture_warm
+                    and warm_finished_ok
+                    and not warm_had_error
+                    and not cancel.is_set()
+                    and hasattr(self, "_turn_warm")
+                    and self._turn_warm.enabled
+                ):
+                    self._turn_warm.schedule(
+                        prompt_ids=ids,
+                        assistant_text="".join(text),
+                        assistant_reasoning="".join(reasoning),
+                        include_reasoning=bool(
+                            self.preserve_thinking or getattr(self, "restore_reasoning_enabled", False)
+                        ),
+                        has_tool_calls=bool(calls),
+                        has_images=warm_has_images,
+                    )
         finally:
             if ka is not None:
                 ka.release()
@@ -16043,6 +16110,8 @@ class Service:
         if emb and getattr(self.engine, "split_engine", False) is not True:
             sampling = {**(sampling or {}), "image_pad": self.embeddings.pad}
         self.warm_stop.set()                            # a warm read (start_warm()) gives way
+        if hasattr(self, "_turn_warm"):
+            self._turn_warm.cancel_active()
         real_counted = False
         if self.warm_start and tools and not emb:
             self.keep_start(ids)
@@ -20242,10 +20311,12 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         min_answer = number("min_answer_tokens", int, "a whole number of tokens")
     if isinstance(min_answer, bool) or min_answer < 0:
         raise ValueError(f'"min_answer_tokens" must be 0 or more, not {min_answer!r}')
+    proactive_turn_warm = parse_proactive_turn_warm(cfg, over)
     return {
         # on unless the command line or the config turns it off (0.2.17: a max_tokens that does not fit is shortened, not a 400)
         "fit_max_tokens": over["fit_max_tokens"] if "fit_max_tokens" in over else cfg.get("fit_max_tokens") is not False,
         "min_answer_tokens": min_answer,
+        "proactive_turn_warm": proactive_turn_warm,
         "reasoning_close_retry": cfg.get("reasoning_close_retry") is True,   # #1053: opt-in, off by default
         "drop_oldest": cfg.get("drop_oldest") is True,                       # #17: opt-in, off by default
         "truncate_middle": cfg.get("truncate_middle") is True,               # opt-in, off by default
@@ -20629,6 +20700,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                          "fit_max_tokens; prompts leaving fewer tokens return 400 so IDE clients can compact "
                          "before hitting the hard context limit (also \"min_answer_tokens\" in the config; "
                          "default 0 = built-in floor of 1024, or 1/4 of a small context)")
+    add_proactive_turn_warm_arg(ap)
     ap.add_argument("--api-key", default=os.environ.get("STRATA_API_KEY", ""),
                     help="require this key on /v1/* (Authorization: Bearer ... or x-api-key); also $STRATA_API_KEY. "
                          "Several keys: separate them with commas (key1,key2), as llama.cpp does")
@@ -20955,6 +21027,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         overrides["pin_dir"] = a.pin_dir
     if a.min_answer_tokens is not None:
         overrides["min_answer_tokens"] = a.min_answer_tokens
+    if a.proactive_turn_warm is not None:
+        overrides["proactive_turn_warm"] = a.proactive_turn_warm
     if a.cache_dir is not None:
         overrides["cache_dir"] = a.cache_dir
     if a.pin_cache_mib is not None:
@@ -21276,7 +21350,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             # #6055: without --shutdown-timeout there is no wait, but a request that arrives while the engine closes is
             # still refused (503 server_draining, retry elsewhere) instead of being accepted and cut off with 0 tokens
             svc.begin_drain()
-        closers =[httpd.shutdown, getattr(engine, "close", None), vision.shutdown if vision else None,
+        closers =[httpd.shutdown, svc._turn_warm.shutdown, getattr(engine, "close", None), vision.shutdown if vision else None,
                    hub.close if hub is not None else None]
         try:
             for close in filter(None, closers):
