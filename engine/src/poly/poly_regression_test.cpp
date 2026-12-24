@@ -2729,7 +2729,7 @@ int main() {
                         return md;
                     };
                     const std::pair<KvFmt, const char*> fmts[] = {
-                        {KvFmt::kQ8_0, "Q8_0"}, {KvFmt::kQ4_0, "Q4_0"}, {KvFmt::kFp16, "FP16"}, {KvFmt::kNvfp4, "NVFP4"}};
+                        {KvFmt::kQ8_0, "Q8_0"}, {KvFmt::kQ4_0, "Q4_0"}, {KvFmt::kK8V4, "K8V4"}, {KvFmt::kFp16, "FP16"}, {KvFmt::kNvfp4, "NVFP4"}};
                     for (const auto& [fmt, name] : fmts) {
                         std::vector<float> rm, re, gm, ge;
                         bool ran = false;
@@ -2809,7 +2809,7 @@ int main() {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
                 q4_qsa_v3_override(0);
 #endif
-                for (const HkFmt& F : {HkFmt{KvFmt::kQ8_0, "q8_0"}, HkFmt{KvFmt::kFp16, "fp16"}, HkFmt{KvFmt::kNvfp4, "nvfp4"}, HkFmt{KvFmt::kQ4_0, "q4_0"}}) {
+                for (const HkFmt& F : {HkFmt{KvFmt::kQ8_0, "q8_0"}, HkFmt{KvFmt::kFp16, "fp16"}, HkFmt{KvFmt::kNvfp4, "nvfp4"}, HkFmt{KvFmt::kQ4_0, "q4_0"}, HkFmt{KvFmt::kK8V4, "k8v4"}}) {
                 const std::string P = std::string("Host-KV cache (") + F.name + "): ";
                 std::vector<float> ref_prompt, ref_5, ref_12;
                 bool ref_ok = false;
@@ -3506,12 +3506,16 @@ int main() {
                 // 8b-clear: a conversation restore at pos must zero every K/V row and QSA index block above pos for
                 // every KV format (fp16, Q8_0 with its shared slab, Q4_0, NVFP4), without a ring and with
                 // --kv-resident 24 under VMM, and the restored prefix must replay the continuation bit-for-bit.
-                for (KvFmt fmt : {KvFmt::kFp16, KvFmt::kQ8_0, KvFmt::kQ4_0, KvFmt::kNvfp4}) {
-                    if (fmt == KvFmt::kNvfp4 && !is_cuda_sm80) continue;   // NVFP4 needs SM80+; fp16/Q8_0/Q4_0 run on Turing
+                for (KvFmt fmt : {KvFmt::kFp16, KvFmt::kQ8_0, KvFmt::kQ4_0, KvFmt::kK8V4, KvFmt::kNvfp4}) {
+                    if (fmt == KvFmt::kNvfp4 && !is_cuda_sm80) continue;   // NVFP4 needs SM80+; fp16/Q8_0/Q4_0/K8V4 run on Turing
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+                    if (fmt == KvFmt::kK8V4) continue;
+#endif
 
                     const char* fname = fmt == KvFmt::kFp16   ? "fp16"
                                         : fmt == KvFmt::kQ8_0 ? "q8_0"
                                         : fmt == KvFmt::kQ4_0 ? "q4_0"
+                                        : fmt == KvFmt::kK8V4 ? "k8v4"
                                                               : "nvfp4";
                     std::vector<int32_t> prompt(23), turn2(11);
                     for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (int32_t) (i % 64);

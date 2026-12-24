@@ -516,7 +516,7 @@ private:
     void hk_planes(const CacheSlot& S, Q4HkLayer& L) const;
     bool hk_rows_ok() const {   // every plane's row is a multiple of 16 bytes
         const size_t kv_stride = (size_t) n_kv_ * head_dim_;
-        if (opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0) return kv_stride % 16 == 0 && (kv_stride / 32 * 2) % 16 == 0;
+        if (codes_read()) return kv_stride % 16 == 0 && (kv_stride / 32 * 2) % 16 == 0;
         if (nvfp4_kv()) return nvfp4_row_bytes() % 16 == 0;
         return (kv_stride * 2) % 16 == 0;
     }
@@ -598,8 +598,11 @@ private:
                blocks_[(size_t) il].idx_block > 0;
     }
     bool nvfp4_kv() const { return opt_.kv_format == KvFmt::kNvfp4; }
-    /// The KV formats the block cache serves: Q8_0, Q4_0 (a Q8_0 ring over Q4_0 rows in RAM), FP16 and NVFP4
-    bool hk_format() const { return opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0 || opt_.kv_format == KvFmt::kFp16 || nvfp4_kv(); }
+    /// The KV formats the block cache serves: Q8_0, Q4_0, K8V4 (a Q8_0 ring over Q8_0 K + Q4_0 V rows in RAM), FP16 and NVFP4
+    bool hk_format() const {
+        return opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0 || opt_.kv_format == KvFmt::kK8V4 ||
+               opt_.kv_format == KvFmt::kFp16 || nvfp4_kv();
+    }
     size_t nvfp4_row_bytes() const { return kv_nvfp4_bytes_per_row(n_kv_, head_dim_); }
     /// Rows of the VRAM arrays that --kv-block-cache gives the block cache and its bypass (counted in opt_.kv_resident).
     int kv_cache_rows() const { return opt_.kv_block_cache > 0 ? 4 * (opt_.kv_block_cache + opt_.kv_block_bypass) : 0; }
@@ -623,7 +626,7 @@ private:
         return false;
 #elif defined(STRATA_GPU_METAL)
         if (kv_cow_pfx_ || !kv_cow_slabs_.empty()) return false;
-        return hk_cache() > 0 && kv_ring_alloc() > 0 && hk_format() && opt_.kv_format != KvFmt::kQ4_0;
+        return hk_cache() > 0 && kv_ring_alloc() > 0 && hk_format() && opt_.kv_format != KvFmt::kQ4_0 && opt_.kv_format != KvFmt::kK8V4;
 #else
         return hk_cache() > 0 && kv_ring_alloc() > 0 && hk_format();
 #endif
@@ -633,7 +636,7 @@ private:
         return false;
 #elif defined(STRATA_GPU_METAL)
         if (kv_cow_pfx_ || !kv_cow_slabs_.empty()) return false;
-        return hk_cache() > 0 && kv_ring() > 0 && hk_format() && opt_.kv_format != KvFmt::kQ4_0;
+        return hk_cache() > 0 && kv_ring() > 0 && hk_format() && opt_.kv_format != KvFmt::kQ4_0 && opt_.kv_format != KvFmt::kK8V4;
 #else
         return hk_cache() > 0 && kv_ring() > 0 && hk_format();
 #endif
@@ -658,7 +661,9 @@ private:
         const int r = kv_ring();
         return r > 0 ? (r < kKvStageRows ? r : kKvStageRows) : 0;
     }
-    bool codes_read() const { return opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0; }
+    bool codes_read() const {
+        return opt_.kv_format == KvFmt::kQ8_0 || opt_.kv_format == KvFmt::kQ4_0 || opt_.kv_format == KvFmt::kK8V4;
+    }
     int qsa_top_blocks(int idx_block) const { return idx_block > 0 ? idx_top_k_ / idx_block : 0; }
     int qsa_dense_limit(int idx_block) const { return idx_block > 0 ? (qsa_top_blocks(idx_block) + 1) * idx_block - 1 : 0; }
 

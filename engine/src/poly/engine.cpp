@@ -8505,14 +8505,15 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
 #if defined(STRATA_GPU_METAL)
             validate_metal_kv_block_cache_options(o.max_context, o.kv_resident, o.kv_block_cache, o.kv_block_bypass, o.kv_format);
 #else
-            if (o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kQ4_0 && o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kNvfp4)
-                throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, q4_0 or nvfp4 in v1");
+            if (o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kQ4_0 && o.kv_format != KvFmt::kK8V4 &&
+                o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kNvfp4)
+                throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, q4_0, k8v4 or nvfp4 in v1");
 #endif
         }
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
-        else if (qwen4 && o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kQ4_0 && o.kv_format != KvFmt::kFp16 &&
-                 o.kv_format != KvFmt::kNvfp4) {
-            throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, q4_0 or nvfp4 in v1");
+        else if (qwen4 && o.kv_format != KvFmt::kQ8_0 && o.kv_format != KvFmt::kQ4_0 && o.kv_format != KvFmt::kK8V4 &&
+                 o.kv_format != KvFmt::kFp16 && o.kv_format != KvFmt::kNvfp4) {
+            throw std::runtime_error("--kv-block-cache needs --kv fp16, q8_0, q4_0, k8v4 or nvfp4 in v1");
         }
 #endif
     }
@@ -8574,6 +8575,15 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
     }
     if (o.kv_format == KvFmt::kFp8 && !inkling)
         throw std::runtime_error("--kv fp8 is Inkling 2's; this is a '" + name + "' model");
+    if (o.kv_format == KvFmt::kK8V4) {
+        if (!qwen4)
+            throw std::runtime_error("--kv k8v4 is supported for qwen4exp models in v1; this is a '" + name + "' model");
+#if defined(STRATA_GPU_METAL)
+        throw std::runtime_error("--kv k8v4 is supported on CUDA and HIP builds only in v1 (not Metal)");
+#elif defined(STRATA_GPU_SYCL)
+        throw std::runtime_error("--kv k8v4 is supported on CUDA and HIP builds only in v1 (not SYCL)");
+#endif
+    }
     if (o.kv_format == KvFmt::kNvfp4) {
         if (!qwen4)
             throw std::runtime_error("--kv nvfp4 is only supported for Qwen4 (qwen4exp) models; this is a '" + name +

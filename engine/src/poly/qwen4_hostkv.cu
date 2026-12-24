@@ -231,6 +231,7 @@ __global__ void hk_mirror_kernel(const long long* at, long long pos_host, int ri
     const long long cell = (at ? *at : pos_host) + blockIdx.x;
     const size_t r = (size_t) (cell % ring);
     for (int p = 0; p < L.n_planes; ++p) {
+        if (L.plane[p].conv != 0) continue;
         const int rb = L.plane[p].row_bytes;
         copy_vec16(const_cast<uint8_t*>(L.plane[p].host) + (size_t) cell * rb, L.plane[p].dev + r * rb, (size_t) rb, threadIdx.x,
                    blockDim.x);   // (the mirror is written here; the fill reads it)
@@ -246,7 +247,9 @@ __global__ void hk_q4_store_kernel(const block_q4_0* __restrict__ stage_k, const
     const int nb = kvw / 32;
     const size_t q4row = (size_t) nb * sizeof(block_q4_0);
     for (int w = 0; w < 2; ++w) {
-        const uint8_t* src = reinterpret_cast<const uint8_t*>(w == 0 ? stage_k : stage_v) + (size_t) blockIdx.x * q4row;
+        const block_q4_0* st_ptr = (w == 0) ? stage_k : stage_v;
+        if (!st_ptr) continue;
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(st_ptr) + (size_t) blockIdx.x * q4row;
         uint8_t* host = (w == 0 ? h_k_q4 : h_v_q4) + (size_t) cell * q4row;
         int8_t* codes = (w == 0 ? k_codes : v_codes) + r * kvw;
         uint16_t* scales = (w == 0 ? k_scales : v_scales) + r * nb;
@@ -384,6 +387,7 @@ __global__ void hk_mirror_chunked_kernel(const long long* at, long long pos_host
     const size_t chunk_idx = (size_t) (cell >> kHkChunkShift);
     const size_t row_in_chunk = (size_t) (cell & (kHkChunkRows - 1));
     for (int p = 0; p < L.n_planes; ++p) {
+        if (L.plane[p].conv != 0) continue;
         const int rb = L.plane[p].row_bytes;
         uint8_t* dst = L.plane[p].host_chunks[chunk_idx] + row_in_chunk * rb;
         copy_vec16(dst, L.plane[p].dev + r * rb, (size_t) rb, threadIdx.x, blockDim.x);
@@ -402,7 +406,9 @@ __global__ void hk_q4_store_chunked_kernel(const block_q4_0* __restrict__ stage_
     const int nb = kvw / 32;
     const size_t q4row = (size_t) nb * sizeof(block_q4_0);
     for (int w = 0; w < 2; ++w) {
-        const uint8_t* src = reinterpret_cast<const uint8_t*>(w == 0 ? stage_k : stage_v) + (size_t) blockIdx.x * q4row;
+        const block_q4_0* st_ptr = (w == 0) ? stage_k : stage_v;
+        if (!st_ptr) continue;
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(st_ptr) + (size_t) blockIdx.x * q4row;
         uint8_t* host = (w == 0 ? h_k_q4_chunks : h_v_q4_chunks)[chunk_idx] + row_in_chunk * q4row;
         int8_t* codes = (w == 0 ? k_codes : v_codes) + r * kvw;
         uint16_t* scales = (w == 0 ? k_scales : v_scales) + r * nb;

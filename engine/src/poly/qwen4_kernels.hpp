@@ -494,10 +494,12 @@ struct KvRows {
 };
 /// The bytes of each plane of a row of the rows gathered into (and of the VRAM ring), and q4: > 0 where pinned RAM
 /// holds Q4_0 rows of q4 bytes (K in plane 0, V in plane 2) for a Q8_0 ring; a cell read from there is written as the
-/// Q8_0 codes and scales dequant_q4_to_q8() makes of it.
+/// Q8_0 codes and scales dequant_q4_to_q8() makes of it.  q4_mask selects which sides are Q4_0 in host RAM: bit 0 = K,
+/// bit 1 = V (0 defaults to both 0x3 for backward compatibility; 0x2 = k8v4 where K is Q8_0 and V is Q4_0).
 struct KvRowSize {
     int rb[4] = {};
     int q4 = 0;
+    uint8_t q4_mask = 0;
 };
 /// The cells sel_ids [rows, sel_cap] select (sel_count [rows] each) copied into row `cell` of `dst` (its pointers are
 /// written to): from `dev`, a ring of `ring` rows, for cells >= ring_lo, else from `host` (device pointers to pinned
@@ -1400,6 +1402,7 @@ enum QsaSegKvMode : int {
     kQsaSegQ8_0  = 1,
     kQsaSegNvfp4 = 2,
     kQsaSegQ4_0  = 3,
+    kQsaSegK8V4  = 4,
 };
 
 /// Per-sequence device descriptor for one attention layer's KV & QSA indexer pools.

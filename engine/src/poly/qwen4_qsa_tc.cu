@@ -3490,7 +3490,11 @@ bool q4_seg_attend(const float* q, const QsaSegSlot* d_slots, QsaSegRowMap row_m
     if (rows <= 0 || rows > kQsaSegMaxRows || !q || !d_slots) return false;
     if (!sparse && !at) return false;
     if (sparse && (!sel_ids || !sel_count || sel_cap <= 0)) return false;
-    if (kv_mode < kQsaSegFp16 || kv_mode > kQsaSegQ4_0) return false;
+    if (kv_mode < kQsaSegFp16 || kv_mode > kQsaSegK8V4) return false;
+    if (kv_mode == kQsaSegK8V4) {
+        return q4_seg_attend_generic(q, d_slots, row_map, at, sel_ids, sel_cap, sel_count,
+                                     out, kv_mode, sparse, dim, n_head, n_kv, q8_rs, rows, scale, stream, qg, q8_out);
+    }
     if (n_kv <= 0 || n_head <= 0 || (n_head % n_kv) != 0) return false;
     const int G = n_head / n_kv;
     int dev = 0;

@@ -551,7 +551,7 @@ matters most; use this where every selected block must be exact. The quality los
 
 ### Limits
 
-- **KV formats.** `fp16`, `q8_0`, `q4_0` and `nvfp4`. The tables in this section were measured with `q8_0`; the other formats
+- **KV formats.** `fp16`, `q8_0`, `q4_0`, `k8v4` (keys at `q8_0`, values at `q4_0`; CUDA/HIP) and `nvfp4`. The tables in this section were measured with `q8_0`; the other formats
   are in "Other KV formats" below. The pinned rows cost RAM and PCIe traffic in
   proportion to the format's row size, so `fp16` moves about twice the bytes of `q8_0` for a block that misses the cache.
   Bit identity with plain `--kv` is shown with the default-on fused kernels rolled back (see "What was checked"); with them
